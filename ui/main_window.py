@@ -8,6 +8,7 @@ from PyQt6.QtCore import QByteArray
 from PyQt6.QtGui import QFont
 
 from panels.cert_panel import CertPanel
+from panels.logs_panel import LogsPanel
 from panels.randomizer_panel import RandomizerPanel
 from panels.reader_panel import ReaderPanel
 from panels.schema_panel import SchemaPanel
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
         store.register("certs", self.cert_panel.settings_widgets())
         store.register("reader", self.reader_panel.settings_widgets())
         store.register("writer", self.writer_panel.settings_widgets())
+        store.register("logs", self.logs_panel.settings_widgets())
         store.restore()
         self._init_environments()
 
@@ -119,6 +121,7 @@ class MainWindow(QMainWindow):
         geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         self._store.set("window.geometry", geometry)
         self._store.save()
+        self.logs_panel.stop_logging()
         super().closeEvent(event)
 
     def _build(self):
@@ -177,6 +180,11 @@ class MainWindow(QMainWindow):
         self.rand_panel   = RandomizerPanel()
         self.reader_panel = ReaderPanel()
         self.writer_panel = WriterPanel()
+        self.logs_panel   = LogsPanel()
+
+        # Messages read / sent are recorded by the LOGS tab (while logging is started)
+        self.reader_panel.message_logged.connect(self.logs_panel.record)
+        self.writer_panel.message_logged.connect(self.logs_panel.record)
 
         # Give RandomizerPanel access to the loaded schema
         self.rand_panel.set_schema_panel(self.schema_panel)
@@ -193,6 +201,7 @@ class MainWindow(QMainWindow):
         ops_tabs.addTab(self.rand_panel,   "RANDOMIZE")
         ops_tabs.addTab(self.reader_panel, "READ")
         ops_tabs.addTab(self.writer_panel, "SEND")
+        ops_tabs.addTab(self.logs_panel,   "LOGS")
         root.addWidget(ops_tabs, 1)
 
     def _toggle_theme(self):

@@ -6,13 +6,18 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QComboBox,
     QTextEdit, QGroupBox, QCheckBox, QSpinBox,
 )
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QFont
 
+from services import message_log
 from widgets.kafka_broker_bar import KafkaBrokerBar
 from widgets.log_pane import LogPane
 from workers.kafka_producer_worker import KafkaProducerWorker
 
 class WriterPanel(QGroupBox):
+    # (mode, broker, topic, content) for every message delivered; consumed by the LOGS tab
+    message_logged = pyqtSignal(str, str, str, str)
+
     def __init__(self):
         super().__init__("[ SEND TO TOPIC ]")
         self._cert_panel   = None   # injected by MainWindow
@@ -21,6 +26,8 @@ class WriterPanel(QGroupBox):
         self._rand_panel   = None
         self._worker       = None
         self._sent_total   = 0
+        self._log_broker   = ""     # broker of the send in progress (for log entries)
+        self._log_contents: list[str] = []   # log content per message, indexed like the batch
         self._build()
 
     def set_cert_panel(self, p):   self._cert_panel   = p
@@ -198,6 +205,8 @@ class WriterPanel(QGroupBox):
                 f"encoding={encoding}  mTLS={'yes' if tls_cfg else 'no'}",
                 "muted",
             )
+            self._log_broker   = broker
+            self._log_contents = [message_log.content_from_bytes(value_bytes)] * repeat
             self.btn_send.setEnabled(False)
             self._worker = KafkaProducerWorker(broker, topic, messages, tls_cfg)
             self._worker.delivery_report.connect(self._on_delivery)
@@ -271,6 +280,9 @@ class WriterPanel(QGroupBox):
                 return
             messages.append((key_bytes, value_bytes))
 
+        # what is logged is the payload itself, not its Avro / encrypted wire bytes
+        log_contents = [message_log.content_from_object(d) for d in payload_dicts]
+
         # ── TLS config for broker ────────────────────────────
         tls_cfg = None
         if self._cert_panel is not None:
@@ -281,6 +293,8 @@ class WriterPanel(QGroupBox):
             "muted",
         )
 
+        self._log_broker   = broker
+        self._log_contents = log_contents
         self.btn_send.setEnabled(False)
         self._worker = KafkaProducerWorker(broker, topic, messages, tls_cfg)
         self._worker.delivery_report.connect(self._on_delivery)
@@ -301,6 +315,10 @@ class WriterPanel(QGroupBox):
                 f"partition={partition}  offset={offset}",
                 "ok",
             )
+            if 0 <= idx < len(self._log_contents):
+                self.message_logged.emit(
+                    message_log.WRITE, self._log_broker, topic, self._log_contents[idx]
+                )
 
     def _on_produce_error(self, msg: str):
         self.send_log.append_line(f"! {msg}", "error")

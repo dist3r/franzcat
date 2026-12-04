@@ -7,16 +7,21 @@ from PyQt6.QtWidgets import (
     QTextEdit, QGroupBox, QSplitter, QCheckBox, QSpinBox
 )
 from PyQt6.QtGui import QFont
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 
+from services import message_log
 from widgets.kafka_broker_bar import KafkaBrokerBar
 from widgets.log_pane import LogPane
 from workers.kafka_consumer_worker import KafkaConsumerWorker
 
 class ReaderPanel(QGroupBox):
+    # (mode, broker, topic, content) for every message received; consumed by the LOGS tab
+    message_logged = pyqtSignal(str, str, str, str)
+
     def __init__(self):
         super().__init__("[ READ FROM TOPIC ]")
         self._worker      = None
+        self._read_broker = ""      # broker of the read in progress (for log entries)
         self._cert_panel  = None
         self._schema_panel = None
         self._messages:  list[dict] = []   # stored envelope dicts
@@ -201,6 +206,7 @@ class ReaderPanel(QGroupBox):
             tls_cfg = self._cert_panel.get_tls_config().get("broker")
 
         self._msg_count = 0
+        self._read_broker = broker
         self.lbl_msg_count.setText("0 received")
         self.btn_read.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -267,6 +273,10 @@ class ReaderPanel(QGroupBox):
 
         # Auto-navigate to newest message
         self._show_message(len(self._messages) - 1)
+
+        self.message_logged.emit(
+            message_log.READ, self._read_broker, topic, self._log_content(raw)
+        )
 
     def _on_status(self, msg: str):
         self.log.append_line(f"// {msg}", "muted")
@@ -372,12 +382,7 @@ class ReaderPanel(QGroupBox):
 
             if schema is not None:
                 try:
-                    import io
-                    import fastavro
-                    parsed_schema = fastavro.parse_schema(dict(schema))
-                    record = fastavro.schemaless_reader(
-                        io.BytesIO(payload), parsed_schema
-                    )
+                    record = self._avro_decode(payload, schema)
                     header = (
                         f"// confluent-avro  schema_id={schema_id}"
                         f"  ({len(payload)} bytes)\n"
@@ -406,6 +411,33 @@ class ReaderPanel(QGroupBox):
 
         # ── not Avro: apply display_fmt or auto-detect ────────
         return self._render_raw(raw, display_fmt)
+
+    @staticmethod
+    def _avro_decode(payload: bytes, schema):
+        """Decode a schemaless Avro payload; raises ImportError / Exception on failure."""
+        import io
+        import fastavro
+        return fastavro.schemaless_reader(
+            io.BytesIO(payload), fastavro.parse_schema(dict(schema))
+        )
+
+    def _log_content(self, raw: bytes) -> str:
+        """
+        Content for the LOGS tab: a Confluent-Avro message decoded with the loaded
+        schema as compact JSON, anything else as its raw text (or hex if binary).
+        """
+        schema = self._schema_panel.get_loaded_schema() if self._schema_panel else None
+        if (
+            schema is not None
+            and not self.chk_ignore_schema.isChecked()
+            and len(raw) > 5
+            and raw[0] == 0x00
+        ):
+            try:
+                return message_log.content_from_object(self._avro_decode(raw[5:], schema))
+            except Exception:
+                pass    # not decodable with the loaded schema: log the bytes as they are
+        return message_log.content_from_bytes(raw)
 
     def _render_raw(self, raw: bytes, display_fmt: str) -> str:
         """Render raw bytes according to the chosen display format."""
