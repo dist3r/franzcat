@@ -71,6 +71,26 @@ Environments are JSON files in the `profiles/` folder next to the application (u
 
 On start the last selected environment is applied again; if `(custom)` was selected, the values from your last session are restored instead.
 
+## Message log
+
+The **LOGS** tab records every message received in the **READ** tab and every message delivered by the **SEND** tab to a log file.
+
+1. Enter a **Log Folder** (**BROWSE** opens a folder picker; the folder is created if it does not exist). Only the folder is needed: the file name is generated from the current time, e.g. `franzcat-20261204-101532.log`. An existing file is never overwritten or appended to.
+2. **START** opens a new file and begins logging, **STOP** closes it. The output window keeps its content.
+3. **RESET** clears the output window and continues logging into a new file.
+
+Each entry is one line, `timestamp | mode | hostname | topic | content`:
+
+```
+2026-12-04T10:15:32.123+01:00 | READ  | kafka1.example.com | orders | {"id":1,"name":"x"}
+2026-12-04T10:15:35.870+01:00 | WRITE | kafka1.example.com | orders-out | {"id":2,"name":"y"}
+```
+
+- `mode` is `READ` or `WRITE`. `hostname` is the host of the broker (the **Broker** field, ports removed; several bootstrap servers are comma-separated).
+- A `WRITE` entry is made when the broker acknowledges the message; failed deliveries are not logged.
+- `content` of an Avro message is the record decoded with the loaded schema, as compact JSON (not when **Ignore schema** is checked). Other text is logged exactly as it was received or sent, and binary data as `<binary N bytes> <hex>`. Line breaks inside the content are written as `\n`, so an entry is always a single line.
+- Only messages that arrive while logging is started are recorded. The window shows the most recent 5000 entries; the file contains all of them.
+
 ---
 
 # Features
@@ -94,6 +114,10 @@ On start the last selected environment is applied again; if `(custom)` was selec
  - Publish generated payloads
  - Manual JSON publishing
  - Raw payload mode
+
+## Message Logging
+ - Log messages read and sent to a file
+ - Timestamp, mode, hostname, topic and content per entry
 
 ## Security
  - (m)TLS support

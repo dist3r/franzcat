@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- LOGS tab: record every message read or sent into a log file. Choose a folder (the file name `franzcat-<date>-<time>.log` is generated), then START / STOP logging; RESET clears the output window and continues in a new file. Each entry holds timestamp, mode (`READ` / `WRITE`), broker hostname, topic name and message content.
+
 ## [1.02] - 2026-10-22
 
 ### Added
