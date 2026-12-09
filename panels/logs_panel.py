@@ -156,13 +156,43 @@ class LogsPanel(QGroupBox):
 
     # ── recording ────────────────────────────────────────────
 
+    def ensure_logging(self) -> bool:
+        """
+        Make sure logging is active so another feature's entries are captured.
+        Starts a new log file when a folder is configured but logging is stopped.
+        Returns True if logging is active afterwards.
+        """
+        if self._file is not None:
+            return True
+        if self.inp_folder.text().strip():
+            return self.start_logging()
+        return False
+
     def record(self, mode: str, broker: str, topic: str, content: str):
-        """Write one entry (no-op unless logging is started)."""
+        """Write one message entry (no-op unless logging is started)."""
         if self._file is None:
             return
         line = message_log.format_entry(
             datetime.now().astimezone(), mode, message_log.hostnames(broker), topic, content
         )
+        self._write(line, "ok" if mode == message_log.READ else "info")
+
+    def record_event(self, level: str, source: str, text: str):
+        """
+        Write one action-event entry (no-op unless logging is started).
+        Used by features such as the fuzzer to log actions through this module.
+        """
+        if self._file is None:
+            return
+        line = message_log.format_event(datetime.now().astimezone(), level, source, text)
+        kind = {
+            message_log.INFO: "muted",
+            message_log.WARN: "warn",
+            message_log.ERROR: "error",
+        }.get(level, "data")
+        self._write(line, kind)
+
+    def _write(self, line: str, kind: str):
         try:
             self._file.write(line + "\n")
         except (OSError, ValueError) as exc:
@@ -171,7 +201,7 @@ class LogsPanel(QGroupBox):
             self._update_state()
             return
         self._count += 1
-        self.output.append_line(self._display(line), "ok" if mode == message_log.READ else "info")
+        self.output.append_line(self._display(line), kind)
         self._update_state()
 
     @staticmethod

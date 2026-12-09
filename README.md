@@ -86,10 +86,24 @@ Each entry is one line, `timestamp | mode | hostname | topic | content`:
 2026-12-04T10:15:35.870+01:00 | WRITE | kafka1.example.com | orders-out | {"id":2,"name":"y"}
 ```
 
-- `mode` is `READ` or `WRITE`. `hostname` is the host of the broker (the **Broker** field, ports removed; several bootstrap servers are comma-separated).
-- A `WRITE` entry is made when the broker acknowledges the message; failed deliveries are not logged.
+- `mode` is `READ`, `WRITE` or `FUZZ`. `hostname` is the host of the broker (the **Broker** field, ports removed; several bootstrap servers are comma-separated).
+- A `WRITE` / `FUZZ` entry is made when the broker acknowledges the message; failed deliveries are not logged as messages (they are noted as events — see below).
 - `content` of an Avro message is the record decoded with the loaded schema, as compact JSON (not when **Ignore schema** is checked). Other text is logged exactly as it was received or sent, and binary data as `<binary N bytes> <hex>`. Line breaks inside the content are written as `\n`, so an entry is always a single line.
+- The **FUZZ** tab also writes *event* lines, `timestamp | EVENT | level | source | text`, for run start/stop, per-message field→payload mappings, send results and type-coercion bypasses.
 - Only messages that arrive while logging is started are recorded. The window shows the most recent 5000 entries; the file contains all of them.
+
+## Field fuzzer
+
+The **FUZZ** tab sends a stream of messages whose fields are filled from a payload file, to probe how consumers handle unexpected input. It reuses the Randomizer: it builds a baseline sample message from an Avro schema and shows it as **editable JSON** (the schema itself is kept internally, never shown).
+
+1. **LOAD FROM SCHEMA TAB** uses the schema fetched in the **SCHEMA** tab; **PASTE SCHEMA…** takes a schema you paste and generates the sample the same way.
+2. Edit the sample's **values** (never its structure). To target specific fields, set their value to the marker `<<FUZZ>>` — on a field of any type, including numbers.
+3. **Target**: *Fuzz all fields* (every primitive leaf, descending into nested records but not array/map elements) or *Fuzz marked fields only* (the `<<FUZZ>>` fields).
+4. **Payload File**: a plain-text file, one payload per line (empty lines skipped).
+5. **Strategy**: *Same payload in all fields*, *Sequential across fields*, or *Random per field*.
+6. Set a **Delay (ms)** and an optional **Max messages** limit, then **START FUZZING** / **STOP FUZZING**. The status line shows state (Idle / Running / Stopping / Stopped / Completed / Error), messages sent (`X / N`), elapsed time and error count (hover for the last error).
+
+Before a run starts, the sample must be valid JSON that still matches the schema structure, marked mode must have at least one marker, and the payload file must exist with at least one line. Where a text payload cannot be coerced to a non-string field's type, the raw value is sent anyway (an intentional type-mismatch fuzz) and logged as a bypass. Fuzzer actions are recorded through the **LOGS** tab, so start logging there to keep a record of a run.
 
 ---
 
@@ -114,6 +128,12 @@ Each entry is one line, `timestamp | mode | hostname | topic | content`:
  - Publish generated payloads
  - Manual JSON publishing
  - Raw payload mode
+
+## Field Fuzzing
+ - Target marked fields or every primitive field
+ - Payloads from a file, with same / sequential / random assignment
+ - Adjustable rate, optional message limit, live status
+ - Type-mismatch fuzzing with coercion bypass, fully logged
 
 ## Message Logging
  - Log messages read and sent to a file

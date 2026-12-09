@@ -8,6 +8,7 @@ from PyQt6.QtCore import QByteArray
 from PyQt6.QtGui import QFont
 
 from panels.cert_panel import CertPanel
+from panels.fuzzer_panel import FuzzerPanel
 from panels.logs_panel import LogsPanel
 from panels.randomizer_panel import RandomizerPanel
 from panels.reader_panel import ReaderPanel
@@ -49,6 +50,7 @@ class MainWindow(QMainWindow):
         store.register("reader", self.reader_panel.settings_widgets())
         store.register("writer", self.writer_panel.settings_widgets())
         store.register("logs", self.logs_panel.settings_widgets())
+        store.register("fuzzer", self.fuzzer_panel.settings_widgets())
         store.restore()
         self._init_environments()
 
@@ -121,6 +123,7 @@ class MainWindow(QMainWindow):
         geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         self._store.set("window.geometry", geometry)
         self._store.save()
+        self.fuzzer_panel.shutdown()     # stop any running fuzz loop before closing logs
         self.logs_panel.stop_logging()
         super().closeEvent(event)
 
@@ -180,9 +183,10 @@ class MainWindow(QMainWindow):
         self.rand_panel   = RandomizerPanel()
         self.reader_panel = ReaderPanel()
         self.writer_panel = WriterPanel()
+        self.fuzzer_panel = FuzzerPanel()
         self.logs_panel   = LogsPanel()
 
-        # Messages read / sent are recorded by the LOGS tab (while logging is started)
+        # Messages read / sent / fuzzed are recorded by the LOGS tab (while logging is started)
         self.reader_panel.message_logged.connect(self.logs_panel.record)
         self.writer_panel.message_logged.connect(self.logs_panel.record)
 
@@ -198,9 +202,16 @@ class MainWindow(QMainWindow):
         self.writer_panel.set_schema_panel(self.schema_panel)
         self.writer_panel.set_rand_panel(self.rand_panel)
 
+        # Give FuzzerPanel access to schema (fetch + generation), TLS, and the log
+        self.fuzzer_panel.set_schema_panel(self.schema_panel)
+        self.fuzzer_panel.set_rand_panel(self.rand_panel)
+        self.fuzzer_panel.set_cert_panel(self.cert_panel)
+        self.fuzzer_panel.set_logs_panel(self.logs_panel)
+
         ops_tabs.addTab(self.rand_panel,   "RANDOMIZE")
         ops_tabs.addTab(self.reader_panel, "READ")
         ops_tabs.addTab(self.writer_panel, "SEND")
+        ops_tabs.addTab(self.fuzzer_panel, "FUZZ")
         ops_tabs.addTab(self.logs_panel,   "LOGS")
         root.addWidget(ops_tabs, 1)
 

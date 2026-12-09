@@ -19,6 +19,13 @@ from pathlib import Path
 
 READ = "READ"
 WRITE = "WRITE"
+FUZZ = "FUZZ"
+
+# event log levels (used by the EVENT channel, e.g. the fuzzer's action log)
+EVENT = "EVENT"
+INFO = "INFO"
+WARN = "WARN"
+ERROR = "ERROR"
 
 SEPARATOR = " | "
 FILE_PREFIX = "franzcat"
@@ -83,12 +90,29 @@ def content_from_bytes(raw: bytes | None) -> str:
     return one_line(text)
 
 
-def format_entry(when: datetime, mode: str, host: str, topic: str, content: str) -> str:
-    """Build one log line (without the trailing newline)."""
-    stamp = when.isoformat(timespec="milliseconds")
-    line = SEPARATOR.join((stamp, f"{mode:<5}", host, topic, one_line(content)))
+def _safe(line: str) -> str:
     # lone surrogates (e.g. from a JSON "\\ud800" escape) cannot be encoded: make them visible
     return line.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def format_entry(when: datetime, mode: str, host: str, topic: str, content: str) -> str:
+    """Build one message-log line (without the trailing newline)."""
+    stamp = when.isoformat(timespec="milliseconds")
+    line = SEPARATOR.join((stamp, f"{mode:<5}", host, topic, one_line(content)))
+    return _safe(line)
+
+
+def format_event(when: datetime, level: str, source: str, text: str) -> str:
+    """
+    Build one event-log line: ``timestamp | EVENT | <level> | <source> | <text>``.
+
+    Shares the message log's one-line-per-entry, " | "-separated format; the
+    literal ``EVENT`` in field 2 (where a message carries its mode) marks the
+    line as an action event rather than a message.
+    """
+    stamp = when.isoformat(timespec="milliseconds")
+    line = SEPARATOR.join((stamp, EVENT, f"{level:<5}", source, one_line(text)))
+    return _safe(line)
 
 
 # ── file handling ────────────────────────────────────────────

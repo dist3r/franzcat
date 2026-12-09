@@ -22,6 +22,14 @@ class RandomizerPanel(QGroupBox):
     def get_last_payload(self) -> dict | None:
         return self._last_payload
 
+    def generate_sample(self, schema) -> object:
+        """
+        Build a sample message from a parsed Avro schema using the same
+        generation engine the randomizer uses. Shared with the Fuzzer so both
+        features produce baseline messages the same way. Raises on bad schemas.
+        """
+        return self._engine.generate(schema)
+
     def _build(self):
         vbox = QVBoxLayout(self)
         vbox.setSpacing(8)
