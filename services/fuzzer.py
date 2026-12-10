@@ -27,10 +27,15 @@ MARKER = "<<FUZZ>>"
 MODE_ALL = "all"
 MODE_MARKED = "marked"
 
-# Payload-assignment strategies
+# Payload-assignment strategies.
+# "per field" strategies fuzz every target field in every message:
 STRATEGY_SAME = "same"              # one payload across every field, per message
 STRATEGY_SEQUENTIAL = "sequential"  # consecutive lines across fields
 STRATEGY_RANDOM = "random"          # independent random line per field
+# "one field at a time" strategies fuzz a single field per message, hold the
+# rest at baseline, and circle through the fields:
+STRATEGY_ONE_SEQUENTIAL = "one_sequential"  # one field at a time, payloads in order
+STRATEGY_ONE_RANDOM = "one_random"          # one field at a time, payloads in random order
 
 # Avro primitive leaf types targeted by "fuzz all fields".
 PRIMITIVE_TYPES = frozenset(
@@ -170,8 +175,10 @@ def collect_targets(schema, sample, mode: str) -> list[Target]:
     """
     Targets for a sample message, in document order (depth-first).
 
-    MODE_ALL     — every primitive leaf of a record (descends into nested
-                   records, but NOT into array elements or map values).
+    MODE_ALL     — every primitive leaf, descending into nested records,
+                   array elements and map values alike. A record that sits
+                   inside an array (or map) therefore has its own fields
+                   fuzzed too.
     MODE_MARKED  — every leaf whose value equals MARKER, anywhere in the
                    message (descends into arrays and maps too).
 
@@ -202,13 +209,15 @@ def collect_targets(schema, sample, mode: str) -> list[Target]:
             return
 
         if tname == "array":
-            if marked and isinstance(value, list):
+            # both modes descend into array elements: "marked" to find markers,
+            # "all" to reach the primitive leaves (and record fields) inside them
+            if isinstance(value, list):
                 for i, v in enumerate(value):
                     walk(_items(sch), v, path + (i,))
             return
 
         if tname == "map":
-            if marked and isinstance(value, dict):
+            if isinstance(value, dict):
                 for k, v in value.items():
                     walk(_values(sch), v, path + (k,))
             return
@@ -298,6 +307,46 @@ def validate_structure(schema, value) -> list[str]:
     return errors
 
 
+# ── marker baseline preparation ──────────────────────────────
+
+def fill_markers(schema, sample, gen):
+    """
+    Return a copy of ``sample`` with every marker value replaced by a value
+    generated for that position's schema via ``gen(leaf_schema)``.
+
+    The marker only selects *scope* (which fields to fuzz); the record that is
+    actually fuzzed must be a valid, marker-free baseline, so that fields held
+    constant carry real values — exactly as "fuzz all fields" does. Collect the
+    targets BEFORE calling this, since it removes the markers they key on.
+    """
+    result = deepcopy(sample)
+
+    def walk(sch, value, path):
+        if value == MARKER:
+            if path:   # a root-level marker is rejected by validate_structure
+                types = _union_list(sch)
+                leaf = _select_branch(types, value) if _type_name(sch) == "union" else sch
+                set_at(result, path, gen(leaf))
+            return
+
+        tname = _type_name(sch)
+        if tname == "union":
+            walk(_select_branch(_union_list(sch), value), value, path)
+        elif tname == "record" and isinstance(value, dict):
+            for f in _fields(sch):
+                if f.get("name") in value:
+                    walk(f.get("type"), value[f["name"]], path + (f["name"],))
+        elif tname == "array" and isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(_items(sch), v, path + (i,))
+        elif tname == "map" and isinstance(value, dict):
+            for k, v in value.items():
+                walk(_values(sch), v, path + (k,))
+
+    walk(schema, sample, ())
+    return result
+
+
 # ── payloads ─────────────────────────────────────────────────
 
 def load_payloads(path: str) -> list[str]:
@@ -337,6 +386,14 @@ def set_at(obj, path: tuple, value) -> None:
     for p in path[:-1]:
         cur = cur[p]
     cur[path[-1]] = value
+
+
+def value_at(obj, path: tuple):
+    """Read the value at a path (which must already exist in obj)."""
+    cur = obj
+    for p in path:
+        cur = cur[p]
+    return cur
 
 
 # ── coercion + message building ──────────────────────────────
@@ -382,6 +439,8 @@ def build_record(baseline: dict, targets: list[Target], assignment: dict):
     record = deepcopy(baseline)
     bypasses: list[Bypass] = []
     for t in targets:
+        if t.path not in assignment:
+            continue   # "one field at a time" modes hold this field at its baseline
         raw = assignment[t.path]
         value, ok = coerce(raw, t.avro_type)
         set_at(record, t.path, value)
@@ -390,26 +449,76 @@ def build_record(baseline: dict, targets: list[Target], assignment: dict):
     return record, bypasses
 
 
-# ── strategy assignment (one message worth of field→payload) ──
+# ── strategy assignment ───────────────────────────────────────
+#
+# A full run is exactly ``len(payloads)`` messages long, and over that run
+# every fuzzed field receives every payload line from the file exactly once.
+# The strategies differ only in the ORDER in which a given field sees the
+# lines. ``m`` is the 0-based message index, 0 .. len(payloads) - 1.
+#
+#   SAME        — message m gives *every* field the same line (line m), so all
+#                 fields march through the file together.
+#   SEQUENTIAL  — within one message consecutive fields get consecutive lines
+#                 (field i gets line m+i); the window shifts by one per message,
+#                 so field i walks the file once, starting at offset i.
+#   RANDOM      — each field walks the whole file in its own random order (an
+#                 independent permutation of the line indices).
 
-def assign_same(payloads, targets, cursor):
-    """STRATEGY_SAME: one payload for every field; cursor advances by 1."""
-    payload = payloads[cursor % len(payloads)]
-    mapping = {t.path: payload for t in targets}
-    return mapping, cursor + 1
+def assign_same(payloads, targets, m: int) -> dict:
+    """STRATEGY_SAME: message m gives every field payload line m."""
+    payload = payloads[m % len(payloads)]
+    return {t.path: payload for t in targets}
 
 
-def assign_sequential(payloads, targets, cursor):
-    """STRATEGY_SEQUENTIAL: consecutive lines across fields; cursor advances by field count."""
+def assign_sequential(payloads, targets, m: int) -> dict:
+    """STRATEGY_SEQUENTIAL: field i gets line (m + i); the window shifts by one per message."""
     n = len(payloads)
-    mapping = {t.path: payloads[(cursor + i) % n] for i, t in enumerate(targets)}
-    return mapping, cursor + len(targets)
+    return {t.path: payloads[(m + i) % n] for i, t in enumerate(targets)}
 
 
-def assign_random(payloads, targets, rng):
-    """STRATEGY_RANDOM: an independent random line per field."""
+def random_orders(num_payloads: int, num_fields: int, rng) -> list:
+    """
+    One independent random permutation of the payload-line indices per field,
+    so that over a full run each field sees every line exactly once, each in
+    its own order. ``orders[i][m]`` is the line index field i receives in
+    message m.
+    """
+    orders = []
+    for _ in range(num_fields):
+        perm = list(range(num_payloads))
+        rng.shuffle(perm)
+        orders.append(perm)
+    return orders
+
+
+def assign_random(payloads, targets, orders, m: int) -> dict:
+    """STRATEGY_RANDOM: field i gets the m-th line of its own permutation ``orders[i]``."""
+    return {t.path: payloads[orders[i][m]] for i, t in enumerate(targets)}
+
+
+# ── strategy assignment: one field at a time ─────────────────
+#
+# These strategies fuzz a single field per message and leave every other field
+# at its baseline value, then move on to the next field ("circle through all
+# the fields"). A full run is ``len(payloads) * num_fields`` messages, and each
+# field still receives every payload line exactly once. ``m`` is the 0-based
+# message index: field ``m // N`` is the one being fuzzed, ``m % N`` its step.
+# Only the fuzzed field is named in the mapping; build_record keeps every other
+# field at the (marker-free) baseline, so the marker is never sent and held
+# fields carry real values — identical to "fuzz all fields", just a smaller scope.
+
+def assign_one_sequential(payloads, targets, m: int) -> dict:
+    """ONE_SEQUENTIAL: fuzz field m//N with payload line m%N; hold the other fields."""
     n = len(payloads)
-    return {t.path: payloads[rng.randrange(n)] for t in targets}
+    field_idx = m // n
+    return {targets[field_idx].path: payloads[m % n]}
+
+
+def assign_one_random(payloads, targets, orders, m: int) -> dict:
+    """ONE_RANDOM: fuzz field m//N with the m%N-th line of its own permutation; hold the rest."""
+    n = len(payloads)
+    field_idx = m // n
+    return {targets[field_idx].path: payloads[orders[field_idx][m % n]]}
 
 
 def mapping_to_str(mapping: dict) -> dict:

@@ -24,6 +24,8 @@ _STRATEGIES = {
     "Same payload in all fields": F.STRATEGY_SAME,
     "Sequential across fields": F.STRATEGY_SEQUENTIAL,
     "Random per field": F.STRATEGY_RANDOM,
+    "Sequential, one field at a time": F.STRATEGY_ONE_SEQUENTIAL,
+    "Random, one field at a time": F.STRATEGY_ONE_RANDOM,
 }
 
 
@@ -94,6 +96,7 @@ class FuzzerPanel(QGroupBox):
         self._attempted = 0
         self._bypasses = 0
         self._max_messages = None
+        self._planned_total = None    # messages this run will send (= payload lines, capped by max)
 
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(500)
@@ -362,6 +365,19 @@ class FuzzerPanel(QGroupBox):
 
         mode = _MODES[self.cmb_mode.currentText()]
         strategy = _STRATEGIES[self.cmb_strategy.currentText()]
+
+        # The marker only picks the scope. Fuzz a valid, marker-free baseline so
+        # fields held constant carry real values — exactly like "fuzz all fields".
+        # (targets were already collected from the marked sample above.)
+        baseline = parsed
+        if self._rand_panel is not None:
+            try:
+                baseline = F.fill_markers(self._schema, parsed, self._rand_panel.generate_sample)
+            except Exception as exc:
+                self._notice(f"could not prepare the fuzzing baseline: {exc}")
+                self._event(ML.ERROR, f"start blocked: baseline preparation failed: {exc}")
+                return
+
         broker = self.broker_bar.inp_broker.text().strip()
         topic = self.broker_bar.inp_topic.text().strip()
         delay = self.inp_delay.value()
@@ -396,7 +412,7 @@ class FuzzerPanel(QGroupBox):
         self._worker = FuzzWorker(
             schema=self._schema,
             schema_id=schema_id,
-            baseline=parsed,
+            baseline=baseline,
             targets=targets,
             payloads=payloads,
             strategy=strategy,
@@ -417,6 +433,12 @@ class FuzzerPanel(QGroupBox):
         self._attempted = 0
         self._bypasses = 0
         self._max_messages = max_messages
+        # a full run gives every field every payload line once: that is one
+        # message per line for the "per field" strategies, or one per line per
+        # field for the "one field at a time" strategies; a max cap shortens it
+        one_at_a_time = strategy in (F.STRATEGY_ONE_SEQUENTIAL, F.STRATEGY_ONE_RANDOM)
+        full = len(payloads) * (len(targets) if one_at_a_time else 1)
+        self._planned_total = full if max_messages is None else min(full, max_messages)
         self._run_start = time.monotonic()
         self._final_elapsed = 0.0
         self.btn_start.setEnabled(False)
@@ -480,9 +502,12 @@ class FuzzerPanel(QGroupBox):
         if self._run_start:
             self._final_elapsed = time.monotonic() - self._run_start
         if self._state != "Error":
-            self._state = {"completed": "Completed", "stopped": "Stopped", "error": "Error"}.get(
-                summary["reason"], "Stopped"
-            )
+            self._state = {
+                "completed": "Completed",
+                "exhausted": "Completed",
+                "stopped": "Stopped",
+                "error": "Error",
+            }.get(summary["reason"], "Stopped")
         self._sent = summary["sent"]
         self._errors = summary["errors"]
         self._attempted = summary["attempted"]
@@ -509,7 +534,7 @@ class FuzzerPanel(QGroupBox):
         self.inp_limit.setEnabled(enabled and self.chk_limit.isChecked())
 
     def _refresh_status(self):
-        count = f"{self._sent} / {self._max_messages}" if self._max_messages else f"{self._sent}"
+        count = f"{self._sent} / {self._planned_total}" if self._planned_total else f"{self._sent}"
 
         if self._state in ("Running", "Stopping"):
             elapsed = time.monotonic() - self._run_start

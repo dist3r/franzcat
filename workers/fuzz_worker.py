@@ -57,8 +57,8 @@ class FuzzWorker(QThread):
         self.tls_cfg = tls_cfg
 
         self._stop = threading.Event()
-        self._cursor = 0
         self._rng = random.Random()
+        self._orders = None          # per-field payload permutations (random strategy)
         self._parsed_schema = None   # cached fastavro schema (None once Avro is unavailable)
         self._avro_ok = True
 
@@ -95,14 +95,16 @@ class FuzzWorker(QThread):
 
     # ── per-message build + encode ───────────────────────────
 
-    def _assignment(self) -> dict:
+    def _assignment(self, m: int) -> dict:
         if self.strategy == F.STRATEGY_SAME:
-            mapping, self._cursor = F.assign_same(self.payloads, self.targets, self._cursor)
-        elif self.strategy == F.STRATEGY_SEQUENTIAL:
-            mapping, self._cursor = F.assign_sequential(self.payloads, self.targets, self._cursor)
-        else:
-            mapping = F.assign_random(self.payloads, self.targets, self._rng)
-        return mapping
+            return F.assign_same(self.payloads, self.targets, m)
+        if self.strategy == F.STRATEGY_SEQUENTIAL:
+            return F.assign_sequential(self.payloads, self.targets, m)
+        if self.strategy == F.STRATEGY_RANDOM:
+            return F.assign_random(self.payloads, self.targets, self._orders, m)
+        if self.strategy == F.STRATEGY_ONE_SEQUENTIAL:
+            return F.assign_one_sequential(self.payloads, self.targets, m)
+        return F.assign_one_random(self.payloads, self.targets, self._orders, m)
 
     def _encode(self, record: dict):
         """
@@ -141,17 +143,26 @@ class FuzzWorker(QThread):
             self.fatal.emit(f"producer init failed: {exc}")
             return
 
+        # a full run gives every fuzzed field every payload line exactly once.
+        # "per field" strategies vary all fields each message (len(payloads)
+        # messages); "one field at a time" strategies fuzz one field per message
+        # and circle through them (len(payloads) * field count messages).
+        # both random strategies need one independent permutation per field.
+        if self.strategy in (F.STRATEGY_RANDOM, F.STRATEGY_ONE_RANDOM):
+            self._orders = F.random_orders(len(self.payloads), len(self.targets), self._rng)
+
+        one_at_a_time = self.strategy in (F.STRATEGY_ONE_SEQUENTIAL, F.STRATEGY_ONE_RANDOM)
+        full = len(self.payloads) * (len(self.targets) if one_at_a_time else 1)
+        total = full if self.max_messages is None else min(full, self.max_messages)
+
         sent = errors = bypass_total = seq = 0
         reason = "stopped"
 
         try:
-            while not self._stop.is_set():
-                if self.max_messages is not None and seq >= self.max_messages:
-                    reason = "completed"
-                    break
-
+            while not self._stop.is_set() and seq < total:
+                m = seq            # 0-based index of this message
                 seq += 1
-                mapping = self._assignment()
+                mapping = self._assignment(m)
                 record, bypasses = F.build_record(self.baseline, self.targets, mapping)
                 bypass_total += len(bypasses)
                 value, wire = self._encode(record)
@@ -175,6 +186,11 @@ class FuzzWorker(QThread):
                     "sent": sent,
                     "errors": errors,
                 })
+
+                # natural end: every fuzzed field has now had every payload once
+                if seq >= total:
+                    reason = "exhausted" if total >= full else "completed"
+                    break
 
                 # wait the delay, but wake immediately on stop
                 if self._stop.wait(self.delay_ms / 1000.0):
